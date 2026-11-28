@@ -31,7 +31,10 @@ mix test                         # Run unit tests only (no model required)
 mix test --include integration   # Run all tests including integration (requires model)
 mix test test/vosk_nif_test.exs  # Run specific test file
 MODEL_PATH=models/custom-model mix test --include integration  # Use custom model path
+mix test --only benchmark        # Speed benchmark (excluded by default), writes BENCHMARKS.md
 ```
+
+The benchmark transcribes a single committed file set by `@audio_file` at the top of `test/benchmark_test.exs` (default: `test/fixtures/127389__acclivity__thetimehascome.wav`). Change that attribute to benchmark another 16 kHz mono PCM WAV.
 
 ### Running Examples
 ```bash
@@ -61,7 +64,7 @@ The codebase uses a layered architecture to separate concerns:
 - Direct bindings to Vosk C API via `erl_nif.h`
 - Uses `ErlNifResourceType` for automatic memory management
 - Critical: All Elixir string arguments must use `enif_inspect_binary()`, NOT `enif_get_string()`
-- `accept_waveform` uses `ERL_NIF_DIRTY_JOB_CPU_BOUND` flag to prevent blocking BEAM schedulers
+- Long-running NIFs use dirty schedulers: `load_model` (IO-bound); `create_recognizer`, `accept_waveform`, `get_result`, `get_partial_result`, `get_final_result` (CPU-bound)
 
 **Layer 2: Low-Level Elixir (`lib/vosk_nif.ex`)**
 - Thin wrapper with NIF stub functions
@@ -69,7 +72,7 @@ The codebase uses a layered architecture to separate concerns:
 - Module name must match C: `Elixir.VoskEx` in `ERL_NIF_INIT()`
 - Returns raw data (JSON strings, integers, error atoms)
 
-**Layer 3: High-Level API (`lib/vosk_nif/model.ex`, `lib/vosk_nif/recognizer.ex`)**
+**Layer 3: High-Level API (`lib/vosk_ex/model.ex`, `lib/vosk_ex/recognizer.ex`, `lib/vosk_ex/wav.ex`)**
 - User-facing structs wrapping resource references
 - JSON parsing using Jason
 - Idiomatic Elixir patterns (`{:ok, value}` / `{:error, reason}`)
@@ -98,11 +101,15 @@ path[path_bin.size] = '\0';  // Manual null termination required
 **Never** use `enif_get_string()` - it expects charlists, not binaries.
 
 ### Dirty Schedulers
-`accept_waveform` can take >1ms, so it MUST use dirty scheduler:
+Any NIF that can take >1ms MUST use a dirty scheduler. Model loading reads from disk (IO-bound); recognizer creation, audio processing and result retrieval (lattice decoding) are CPU-bound:
 
 ```c
-{"accept_waveform", 2, accept_waveform_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND}
+{"load_model", 1, load_model_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
+{"accept_waveform", 2, accept_waveform_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND},
+{"get_final_result", 1, get_final_result_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND},
 ```
+
+Trivial setters (`set_words`, `set_max_alternatives`, `reset_recognizer`, ...) stay on normal schedulers.
 
 Without this flag, long audio processing will block BEAM schedulers and degrade performance.
 
@@ -115,7 +122,9 @@ Without this flag, long audio processing will block BEAM schedulers and degrade 
 Vosk expects **PCM 16-bit mono** audio:
 - Most common: 16000 Hz sample rate
 - Binary format: Little-endian signed 16-bit integers
-- WAV files: Skip 44-byte header before passing to recognizer
+- WAV files: Use `VoskEx.Wav.read/1`, never skip a fixed 44 bytes (ffmpeg adds a `LIST` chunk, so its data usually starts at byte 78)
+- Chunk sizes passed to `accept_waveform` must be even; odd sizes raise `ArgumentError`
+- Vosk downsamples audio above the model's rate but can't upsample (lower rates return `:error`)
 
 ## Common Development Patterns
 
@@ -209,7 +218,7 @@ If you see "NIF not loaded" errors:
 1. Verify audio format: 16kHz, mono, PCM 16-bit
 2. Check model path is correct and contains required files (`am/`, `graph/`, etc.)
 3. Enable Vosk logging: `VoskEx.set_log_level(1)` to see detailed output
-4. For WAV files, ensure you skip the 44-byte header
+4. For WAV files, read them with `VoskEx.Wav.read/1` instead of skipping a fixed header
 
 ## Automatic Library Download
 

@@ -26,7 +26,7 @@ Simply add `vosk_ex` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:vosk_ex, "~> 0.2.1"}
+    {:vosk_ex, "~> 0.3.0"}
   ]
 end
 ```
@@ -115,22 +115,36 @@ Or download manually from [https://alphacephei.com/vosk/models](https://alphacep
 
 ### 2. Basic usage
 
-```elixir
-# Load the model
-{:ok, model} = VoskEx.Model.load("vosk-model-small-en-us-0.15")
+Transcribe a whole WAV file:
 
-# Create a recognizer (16kHz sample rate)
-{:ok, recognizer} = VoskEx.Recognizer.new(model, 16000.0)
+```elixir
+# Load the model once; it can be shared by any number of recognizers
+{:ok, model} = VoskEx.Model.load("models/vosk-model-small-en-us-0.15")
+
+# Read the PCM data and sample rate (handles any WAV header layout)
+{:ok, wav} = VoskEx.Wav.read("audio.wav")
+
+{:ok, recognizer} = VoskEx.Recognizer.new(model, wav.sample_rate)
+{:ok, text} = VoskEx.Recognizer.transcribe(recognizer, wav.pcm)
+```
+
+> Don't skip a fixed 44-byte header: ffmpeg and many other tools write extra
+> chunks (such as `LIST`) before the audio, and those bytes would be fed to the
+> recognizer as audio. `VoskEx.Wav` also rejects stereo or non-16-bit files
+> instead of producing a garbage transcript.
+
+For per-utterance results, partial results, or word timings, drive the
+recognizer chunk by chunk:
+
+```elixir
+{:ok, recognizer} = VoskEx.Recognizer.new(model, wav.sample_rate)
 
 # Optional: Enable word timing
 :ok = VoskEx.Recognizer.set_words(recognizer, true)
 
-# Read audio file (PCM 16-bit mono, skip WAV header)
-audio = File.read!("audio.wav") |> binary_part(44, byte_size(audio) - 44)
-
-# Process audio in chunks
+# Process audio in chunks (sizes must be even: whole 16-bit samples)
 chunk_size = 8000
-for <<chunk::binary-size(chunk_size) <- audio>> do
+for <<chunk::binary-size(chunk_size) <- wav.pcm>> do
   case VoskEx.Recognizer.accept_waveform(recognizer, chunk) do
     :utterance_ended ->
       {:ok, result} = VoskEx.Recognizer.result(recognizer)
@@ -222,16 +236,22 @@ open doc/index.html
 
 ### VoskEx.Recognizer
 
-- `new(model, sample_rate)` - Create a recognizer
+- `new(model, sample_rate)` - Create a recognizer (`sample_rate` must be positive)
 - `new!(model, sample_rate)` - Create a recognizer, raising on error
 - `set_max_alternatives(recognizer, max)` - Set number of alternatives
 - `set_words(recognizer, enabled)` - Enable word timing in results
 - `set_partial_words(recognizer, enabled)` - Enable word timing in partial results
-- `accept_waveform(recognizer, audio)` - Process audio data
+- `accept_waveform(recognizer, audio)` - Process audio data (even byte size; odd sizes raise `ArgumentError`)
+- `transcribe(recognizer, pcm, opts)` - Transcribe a whole PCM buffer to text (`:chunk_size`, `:on_progress`)
 - `result(recognizer)` - Get final result
 - `partial_result(recognizer)` - Get partial result
 - `final_result(recognizer)` - Get final result at stream end
 - `reset(recognizer)` - Reset recognizer state
+
+### VoskEx.Wav
+
+- `read(path)` - Read a WAV file: `{:ok, %{pcm: binary, sample_rate: integer, ...}}`
+- `parse(binary)` - Same, for WAV data already in memory (e.g. uploads)
 
 ### VoskEx (Low-level API)
 
@@ -243,6 +263,21 @@ Vosk expects **PCM 16-bit mono** audio. Sample rates typically used:
 - 8000 Hz - Telephone quality
 - 16000 Hz - Standard quality (most models)
 - 44100 Hz - CD quality (if model supports it)
+
+Vosk downsamples audio above the model's rate (44.1 kHz audio works with a
+16 kHz model) but can't upsample: audio below the model's rate makes
+`accept_waveform/2` return `:error`.
+
+### Transcribing a file from the command line
+
+```bash
+mix vosk.transcribe -i audio_16k.wav                    # print transcript to stdout
+mix vosk.transcribe -i audio_16k.wav -o transcript.txt  # write to a file
+mix vosk.transcribe -i audio_16k.wav -m models/vosk-model-es-0.42  # use another model
+```
+
+The input must be a 16 kHz mono 16-bit PCM WAV file. The model defaults to the
+`MODEL_PATH` environment variable, or `models/vosk-model-small-en-us-0.15`.
 
 ### Converting audio with ffmpeg
 
@@ -259,7 +294,7 @@ ffmpeg -i input.mp3 -ar 16000 -ac 1 -f s16le output.raw
 - **Model size**: Larger models are more accurate but slower
   - Small models: ~50 MB, fast, less accurate
   - Large models: 1-2 GB, slower, more accurate
-- **Dirty schedulers**: `accept_waveform` uses dirty CPU schedulers to avoid blocking BEAM
+- **Dirty schedulers**: Long-running calls (`load_model` on a dirty IO scheduler; `create_recognizer`, `accept_waveform` and the result functions on dirty CPU schedulers) never block the regular BEAM schedulers
 - **Memory management**: Models and recognizers are automatically freed by the garbage collector
 - **Thread safety**: Models can be shared, but each GenServer should have its own recognizer
 

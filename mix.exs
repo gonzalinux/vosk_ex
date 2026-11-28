@@ -4,7 +4,7 @@ defmodule VoskEx.MixProject do
   def project do
     [
       app: :vosk_ex,
-      version: "0.2.1",
+      version: "0.3.0",
       elixir: "~> 1.14",
       start_permanent: Mix.env() == :prod,
       compilers: [:elixir_make] ++ Mix.compilers(),
@@ -52,7 +52,7 @@ defmodule VoskEx.MixProject do
         "GitHub" => "https://github.com/gonzalinux/vosk_ex",
         "Vosk" => "https://alphacephei.com/vosk/"
       },
-      maintainers: ["Your Name"]
+      maintainers: ["gonzalinux"]
     ]
   end
 

@@ -36,3 +36,9 @@ vosk_ex-*.tar
 
 /.idea
 *.iml
+
+# Local benchmark audio (large; not part of the package)
+/audio_quality_testing_samples/
+
+# Local editor/LSP config (contains machine-specific paths)
+/.clangd

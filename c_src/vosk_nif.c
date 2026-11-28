@@ -268,16 +268,16 @@ static int load(ErlNifEnv* env, void** priv_data, ERL_NIF_TERM load_info) {
 // NIF function exports
 static ErlNifFunc nif_funcs[] = {
     {"set_log_level", 1, set_log_level_nif, 0},
-    {"load_model", 1, load_model_nif, 0},
+    {"load_model", 1, load_model_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
     {"find_word", 2, find_word_nif, 0},
-    {"create_recognizer", 2, create_recognizer_nif, 0},
+    {"create_recognizer", 2, create_recognizer_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND},
     {"set_max_alternatives", 2, set_max_alternatives_nif, 0},
     {"set_words", 2, set_words_nif, 0},
     {"set_partial_words", 2, set_partial_words_nif, 0},
     {"accept_waveform", 2, accept_waveform_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND},
-    {"get_result", 1, get_result_nif, 0},
-    {"get_partial_result", 1, get_partial_result_nif, 0},
-    {"get_final_result", 1, get_final_result_nif, 0},
+    {"get_result", 1, get_result_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND},
+    {"get_partial_result", 1, get_partial_result_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND},
+    {"get_final_result", 1, get_final_result_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND},
     {"reset_recognizer", 1, reset_recognizer_nif, 0}
 };
 

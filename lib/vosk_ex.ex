@@ -46,20 +46,11 @@ defmodule VoskEx do
   # Download a model first
   Mix.Task.run("vosk.download_model", ["en"])
 
-  # Load model and create recognizer
+  # Load the model, read the WAV file, and transcribe it
   {:ok, model} = VoskEx.Model.load("models/vosk-model-small-en-us-0.15")
-  {:ok, recognizer} = VoskEx.Recognizer.new(model, 16000.0)
-
-  # Process audio (PCM 16-bit mono)
-  audio = File.read!("audio.wav") |> binary_part(44, byte_size(audio) - 44)
-  case VoskEx.Recognizer.accept_waveform(recognizer, audio) do
-    :utterance_ended ->
-      {:ok, result} = VoskEx.Recognizer.result(recognizer)
-      IO.inspect(result["text"])
-    :continue ->
-      {:ok, partial} = VoskEx.Recognizer.partial_result(recognizer)
-      IO.inspect(partial["partial"])
-  end
+  {:ok, wav} = VoskEx.Wav.read("audio.wav")
+  {:ok, recognizer} = VoskEx.Recognizer.new(model, wav.sample_rate)
+  {:ok, text} = VoskEx.Recognizer.transcribe(recognizer, wav.pcm)
   ```
 
   ## Architecture
@@ -119,10 +110,10 @@ defmodule VoskEx do
       :ok ->
         :ok
 
-      {:error, {:load_failed, reason}} ->
-        IO.warn("Failed to load NIF: #{inspect(reason)}")
+      {:error, {_reason, _text} = error} ->
+        IO.warn("Failed to load NIF: #{inspect(error)}")
         IO.warn("Native library directory: #{native_dir}")
-        :ok
+        {:error, error}
     end
   end
 

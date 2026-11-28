@@ -130,4 +130,63 @@ defmodule VoskExApiTest do
       end
     end
   end
+
+  test "Recognizer.new/2 rejects non-positive sample rates" do
+    model = %VoskEx.Model{ref: make_ref()}
+
+    for rate <- [0, -16_000, 0.0] do
+      assert_raise FunctionClauseError, fn -> VoskEx.Recognizer.new(model, rate) end
+    end
+  end
+
+  @tag :integration
+  test "accept_waveform/2 rejects odd-length audio" do
+    if File.dir?(@model_path) do
+      {:ok, model} = VoskEx.Model.load(@model_path)
+      {:ok, recognizer} = VoskEx.Recognizer.new(model, 16000)
+
+      assert_raise ArgumentError, ~r/even byte size/, fn ->
+        VoskEx.Recognizer.accept_waveform(recognizer, <<0, 0, 0>>)
+      end
+    else
+      IO.puts("\nSkipping odd-length test - model not found")
+    end
+  end
+
+  @tag :integration
+  test "transcribe/3 transcribes a WAV file read with VoskEx.Wav" do
+    if File.dir?(@model_path) do
+      {:ok, model} = VoskEx.Model.load(@model_path)
+      {:ok, wav} = VoskEx.Wav.read("test/fixtures/127389__acclivity__thetimehascome.wav")
+      {:ok, recognizer} = VoskEx.Recognizer.new(model, wav.sample_rate)
+
+      test_pid = self()
+      on_progress = fn done, total -> send(test_pid, {:progress, done, total}) end
+
+      assert {:ok, text} =
+               VoskEx.Recognizer.transcribe(recognizer, wav.pcm, on_progress: on_progress)
+
+      assert text =~ "the time has come"
+      # Text from utterances before the last one must be included, not just final_result.
+      assert text =~ ~r/^november tenth/
+
+      total = byte_size(wav.pcm)
+      assert_received {:progress, ^total, ^total}
+
+      # The recognizer is flushed, so it can be reused for the next buffer.
+      assert {:ok, ^text} = VoskEx.Recognizer.transcribe(recognizer, wav.pcm)
+    else
+      IO.puts("\nSkipping transcribe test - model not found")
+    end
+  end
+
+  test "transcribe/3 validates :chunk_size" do
+    recognizer = %VoskEx.Recognizer{ref: make_ref()}
+
+    for size <- [0, -2, 4001, :big] do
+      assert_raise ArgumentError, ~r/chunk_size/, fn ->
+        VoskEx.Recognizer.transcribe(recognizer, <<0, 0>>, chunk_size: size)
+      end
+    end
+  end
 end

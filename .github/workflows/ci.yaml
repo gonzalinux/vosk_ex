@@ -107,8 +107,40 @@ jobs:
           fi
           ls -lh _build/test/lib/vosk_ex/priv/native/linux-x86_64/libvosk.so || echo "Still missing after copy attempt"
 
-      - name: Run tests (unit only, no model required)
-        run: mix test --exclude integration
+      - name: Restore Vosk model cache
+        uses: actions/cache@v3
+        with:
+          path: models/vosk-model-small-en-us-0.15
+          key: vosk-model-small-en-us-0.15
+
+      - name: Download Vosk model (~40 MB, skipped when cached)
+        run: |
+          if [ ! -d models/vosk-model-small-en-us-0.15 ]; then
+            mix vosk.download_model en-us
+          fi
+
+      - name: Verify Vosk model present
+        # Integration tests skip (and pass) when the model is missing, so fail loudly here instead.
+        run: |
+          test -f models/vosk-model-small-en-us-0.15/am/final.mdl || {
+            echo "ERROR: model not found; integration tests would be skipped silently"
+            ls -lR models || true
+            exit 1
+          }
+          echo "✓ Model present"
+
+      - name: Run tests (unit + integration; benchmark excluded)
+        run: mix test --include integration
+
+      - name: Smoke test mix vosk.transcribe
+        run: |
+          mix vosk.transcribe -i test/fixtures/127389__acclivity__thetimehascome.wav -o transcript.txt
+          cat transcript.txt
+          grep -q "the time has come" transcript.txt || {
+            echo "ERROR: transcript does not contain the expected phrase"
+            exit 1
+          }
+          echo "✓ Transcription OK"
 
       - name: Verify NIF loads
         run: mix run -e "VoskEx.set_log_level(-1); IO.puts('✓ NIF loaded successfully')"

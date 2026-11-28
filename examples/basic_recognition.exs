@@ -13,20 +13,22 @@ defmodule BasicRecognition do
     {:ok, model} = VoskEx.Model.load(model_path)
     IO.puts("Model loaded successfully!")
 
-    IO.puts("Creating recognizer...")
-    {:ok, recognizer} = VoskEx.Recognizer.new(model, 16000.0)
+    IO.puts("Reading audio file: #{audio_file}...")
+
+    # WAV files: parse the header properly. Anything else is treated as raw 16 kHz PCM.
+    {audio, sample_rate} =
+      if String.ends_with?(audio_file, ".wav") do
+        {:ok, wav} = VoskEx.Wav.read(audio_file)
+        {wav.pcm, wav.sample_rate}
+      else
+        {File.read!(audio_file), 16000}
+      end
+
+    IO.puts("Creating recognizer (#{sample_rate} Hz)...")
+    {:ok, recognizer} = VoskEx.Recognizer.new(model, sample_rate)
 
     # Enable word timing
     VoskEx.Recognizer.set_words(recognizer, true)
-
-    IO.puts("Reading audio file: #{audio_file}...")
-    # Read audio and skip WAV header (44 bytes)
-    audio = File.read!(audio_file)
-    audio = if String.ends_with?(audio_file, ".wav") do
-      binary_part(audio, 44, byte_size(audio) - 44)
-    else
-      audio
-    end
 
     IO.puts("Processing audio (#{byte_size(audio)} bytes)...")
 

@@ -14,7 +14,8 @@ defmodule VoskEx.Recognizer do
   - **Sample rate**: Must match the rate specified at creation (typically 8000, 16000, or 44100 Hz)
   - **Byte order**: Little-endian
 
-  For WAV files, skip the 44-byte header before passing audio to the recognizer.
+  For WAV files, use `VoskEx.Wav.read/1` to get the PCM data and sample rate. Don't
+  skip a fixed 44 bytes: many WAV files (including ffmpeg's) have longer headers.
 
   ## Recognition Flow
 
@@ -81,8 +82,9 @@ defmodule VoskEx.Recognizer do
       iex> VoskEx.Recognizer.new(model, 16000.0)
       {:ok, %VoskEx.Recognizer{}}
   """
-  @spec new(VoskEx.Model.t(), float()) :: {:ok, t()} | {:error, :recognizer_creation_failed}
-  def new(%VoskEx.Model{ref: model_ref}, sample_rate) when is_number(sample_rate) do
+  @spec new(VoskEx.Model.t(), number()) :: {:ok, t()} | {:error, :recognizer_creation_failed}
+  def new(%VoskEx.Model{ref: model_ref}, sample_rate)
+      when is_number(sample_rate) and sample_rate > 0 do
     case VoskEx.create_recognizer(model_ref, sample_rate / 1.0) do
       {:ok, ref} -> {:ok, %__MODULE__{ref: ref}}
       error -> error
@@ -92,7 +94,7 @@ defmodule VoskEx.Recognizer do
   @doc """
   Create a new recognizer, raising on error.
   """
-  @spec new!(VoskEx.Model.t(), float()) :: t()
+  @spec new!(VoskEx.Model.t(), number()) :: t()
   def new!(model, sample_rate) do
     case new(model, sample_rate) do
       {:ok, recognizer} -> recognizer
@@ -146,7 +148,10 @@ defmodule VoskEx.Recognizer do
 
   ## Parameters
 
-  - `audio_data`: Binary containing PCM 16-bit mono audio data
+  - `audio_data`: Binary containing PCM 16-bit mono audio data. Its size must be
+    even (whole 16-bit samples): an odd byte would shift every later sample by
+    one byte and turn the rest of the stream into noise, so it raises
+    `ArgumentError` instead.
 
   ## Returns
 
@@ -162,10 +167,87 @@ defmodule VoskEx.Recognizer do
   """
   @spec accept_waveform(t(), binary()) :: waveform_result()
   def accept_waveform(%__MODULE__{ref: ref}, audio_data) when is_binary(audio_data) do
+    if rem(byte_size(audio_data), 2) != 0 do
+      raise ArgumentError,
+            "audio data must contain whole 16-bit samples (even byte size), " <>
+              "got #{byte_size(audio_data)} bytes"
+    end
+
     case VoskEx.accept_waveform(ref, audio_data) do
       1 -> :utterance_ended
       0 -> :continue
       -1 -> :error
+    end
+  end
+
+  @doc """
+  Transcribes a complete PCM buffer and returns the recognized text.
+
+  Feeds `pcm` to the recognizer in chunks, collects the text of every utterance
+  and the final result, and joins them with spaces. At the end the recognizer is
+  flushed with `final_result/1`, so it can be reused for another buffer.
+
+  `pcm` must be 16-bit mono PCM at the recognizer's sample rate. To transcribe a
+  WAV file, read it with `VoskEx.Wav.read/1` first.
+
+  ## Options
+
+  - `:chunk_size`: bytes per `accept_waveform/2` call (default `8000`, which is
+    250 ms at 16 kHz). Must be a positive even integer.
+  - `:on_progress`: `fn bytes_done, bytes_total -> ... end`, called after each
+    chunk. Useful for progress bars.
+
+  ## Examples
+
+      {:ok, wav} = VoskEx.Wav.read("audio.wav")
+      {:ok, rec} = VoskEx.Recognizer.new(model, wav.sample_rate)
+      {:ok, text} = VoskEx.Recognizer.transcribe(rec, wav.pcm)
+  """
+  @spec transcribe(t(), binary(), keyword()) ::
+          {:ok, String.t()} | {:error, :waveform_error | Jason.DecodeError.t()}
+  def transcribe(%__MODULE__{} = recognizer, pcm, opts \\ []) when is_binary(pcm) do
+    chunk_size = Keyword.get(opts, :chunk_size, 8000)
+    on_progress = Keyword.get(opts, :on_progress)
+
+    unless is_integer(chunk_size) and chunk_size > 0 and rem(chunk_size, 2) == 0 do
+      raise ArgumentError,
+            ":chunk_size must be a positive even integer, got: #{inspect(chunk_size)}"
+    end
+
+    with {:ok, segments} <- feed(recognizer, pcm, 0, chunk_size, on_progress, []),
+         {:ok, final} <- final_result(recognizer) do
+      text =
+        [final | segments]
+        |> Enum.reverse()
+        |> Enum.map(&(&1["text"] || ""))
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.join(" ")
+
+      {:ok, text}
+    end
+  end
+
+  defp feed(_recognizer, pcm, offset, _chunk_size, _on_progress, acc)
+       when offset >= byte_size(pcm),
+       do: {:ok, acc}
+
+  defp feed(recognizer, pcm, offset, chunk_size, on_progress, acc) do
+    total = byte_size(pcm)
+    len = min(chunk_size, total - offset)
+    status = accept_waveform(recognizer, binary_part(pcm, offset, len))
+    if on_progress, do: on_progress.(offset + len, total)
+
+    case status do
+      :continue ->
+        feed(recognizer, pcm, offset + len, chunk_size, on_progress, acc)
+
+      :utterance_ended ->
+        with {:ok, result} <- result(recognizer) do
+          feed(recognizer, pcm, offset + len, chunk_size, on_progress, [result | acc])
+        end
+
+      :error ->
+        {:error, :waveform_error}
     end
   end
 
